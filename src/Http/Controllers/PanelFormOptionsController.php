@@ -48,6 +48,16 @@ use PandaPanel\Resources\RelationForm;
  * JSON rather than Inertia, like the search endpoint: re-rendering the page
  * somebody is filling in to answer a keystroke would throw away what they
  * typed.
+ *
+ * ## Scroll pagination
+ *
+ * `optionsPage` is one-indexed and defaults to 1, so a request naming none is
+ * the same first page every caller asked for before this existed. Named apart
+ * from `FormContext`'s own `page` (`create`/`edit`), which this request
+ * already carries for an entirely different question. The response's
+ * `hasMore` says whether that page was full — see
+ * `Select::lastResolveHadMore()` — which is what the combobox uses to decide
+ * whether scrolling to the end of what it has should ask for another one.
  */
 final class PanelFormOptionsController
 {
@@ -70,9 +80,18 @@ final class PanelFormOptionsController
         $search = $request->input('search');
         $search = is_string($search) ? mb_substr(trim($search), 0, 255) : null;
 
+        // Named `optionsPage` rather than `page`: `FormContext` already reads
+        // a query parameter called `page` for which panel page this request
+        // is against (`create`, `edit`) — see its own docblock. One-indexed,
+        // and never below it: a stray `optionsPage=0` or `=-3` from the
+        // client asks for the same first page a request naming none does.
+        $page = max(1, (int) $request->input('optionsPage', 1));
+
         // The select naming the record to join is not a schema field backed by
         // a column; its options are the relation's own answer to "what is not
-        // in here yet".
+        // in here yet". `attachableOptions()` is a separate, older contract
+        // with no page parameter of its own, so this surface does not yet
+        // offer scroll pagination — only the search already does.
         if ($context->surface === FormSurface::Relation && $field === RelationForm::RELATED_FIELD) {
             return response()->json([
                 'options' => ($context->relation)::attachableOptions(
@@ -80,6 +99,7 @@ final class PanelFormOptionsController
                     $search,
                     self::MAX_RESULTS,
                 ),
+                'hasMore' => false,
             ]);
         }
 
@@ -98,8 +118,11 @@ final class PanelFormOptionsController
         abort_if($component === null, 404, __('panda-panel::errors.unknown_field'));
         abort_unless($component instanceof Select, 400, __('panda-panel::errors.field_has_no_options'));
 
+        $options = $component->resolveOptions($context->modelClass(), $search, $state, $page);
+
         return response()->json([
-            'options' => $component->resolveOptions($context->modelClass(), $search, $state),
+            'options' => $options,
+            'hasMore' => $component->lastResolveHadMore(),
         ]);
     }
 

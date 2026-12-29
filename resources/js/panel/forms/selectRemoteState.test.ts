@@ -45,6 +45,7 @@ vi.mock('@inertiajs/vue3', () => ({
                     select_failed: 'The list could not be loaded.',
                     select_stale:
                         'Showing earlier results — the update failed.',
+                    select_loading_more: 'Loading more…',
                     search_field: 'Search :field',
                     retry: 'Try again',
                 },
@@ -93,6 +94,7 @@ function select(overrides: Record<string, unknown> = {}): FieldDefinition {
         multiple: true,
         searchable: true,
         dependentOptions: false,
+        hasMoreOptions: false,
         options: [
             { value: 'alice', label: 'Alice' },
             { value: 'alina', label: 'Alina' },
@@ -160,6 +162,42 @@ function labels(): string[] {
     return options().map((option) => option.textContent?.trim() ?? '');
 }
 
+function viewport(): HTMLElement {
+    const element = document.querySelector<HTMLElement>(
+        '[data-slot="combobox-viewport"]',
+    );
+
+    if (element === null) {
+        throw new Error('No combobox viewport is rendered.');
+    }
+
+    return element;
+}
+
+/**
+ * Stands in for a reader dragging the scrollbar to the end of the list: the
+ * layout numbers happy-dom never computes, set directly, then the native
+ * event the component's own `@scroll` listener reacts to.
+ */
+function scrollToEnd(): void {
+    const element = viewport();
+
+    Object.defineProperty(element, 'scrollHeight', {
+        value: 1000,
+        configurable: true,
+    });
+    Object.defineProperty(element, 'clientHeight', {
+        value: 300,
+        configurable: true,
+    });
+    Object.defineProperty(element, 'scrollTop', {
+        value: 700,
+        configurable: true,
+    });
+
+    element.dispatchEvent(new Event('scroll'));
+}
+
 function button(text: string): HTMLButtonElement {
     const found = [...document.querySelectorAll('button')].find(
         (candidate) => candidate.textContent?.trim() === text,
@@ -190,14 +228,14 @@ describe('a searchable select', () => {
 
         expect(searchBox()?.getAttribute('aria-busy')).toBe('true');
 
-        settle([{ value: 'bob', label: 'Bob' }]);
+        settle({ options: [{ value: 'bob', label: 'Bob' }], hasMore: false });
         await flushPromises();
 
         expect(searchBox()?.hasAttribute('aria-busy')).toBe(false);
     });
 
     it('separates a search that matched nothing from one that failed', async () => {
-        fetchOptions.mockResolvedValue([]);
+        fetchOptions.mockResolvedValue({ options: [], hasMore: false });
 
         const wrapper = render(select());
 
@@ -210,10 +248,13 @@ describe('a searchable select', () => {
     });
 
     it("does not present an earlier query's options as this one's", async () => {
-        fetchOptions.mockResolvedValueOnce([
-            { value: 'alice', label: 'Alice' },
-            { value: 'alina', label: 'Alina' },
-        ]);
+        fetchOptions.mockResolvedValueOnce({
+            options: [
+                { value: 'alice', label: 'Alice' },
+                { value: 'alina', label: 'Alina' },
+            ],
+            hasMore: false,
+        });
 
         const wrapper = render(select());
 
@@ -243,7 +284,10 @@ describe('a searchable select', () => {
             'The list could not be loaded.',
         );
 
-        fetchOptions.mockResolvedValueOnce([{ value: 'bob', label: 'Bob' }]);
+        fetchOptions.mockResolvedValueOnce({
+            options: [{ value: 'bob', label: 'Bob' }],
+            hasMore: false,
+        });
 
         button('Try again').click();
         await flushPromises();
@@ -303,7 +347,10 @@ describe('a searchable select', () => {
 
         await type(wrapper, 'bob');
 
-        fetchOptions.mockResolvedValueOnce([{ value: 'bob', label: 'Bob' }]);
+        fetchOptions.mockResolvedValueOnce({
+            options: [{ value: 'bob', label: 'Bob' }],
+            hasMore: false,
+        });
 
         // The parent changed between the failure and the retry. The retry must
         // ask with what the form holds now, not with what it held when the
@@ -329,7 +376,10 @@ describe('a searchable select as a combobox', () => {
     it('lists what the server matched, even when the label does not contain the term', async () => {
         // The server searched a column the label does not show. reka-ui's
         // own filter would hide Bob for not containing "bob@"; it is off.
-        fetchOptions.mockResolvedValueOnce([{ value: 'bob', label: 'Bob' }]);
+        fetchOptions.mockResolvedValueOnce({
+            options: [{ value: 'bob', label: 'Bob' }],
+            hasMore: false,
+        });
 
         const wrapper = render(select({ multiple: false }));
 
@@ -340,7 +390,10 @@ describe('a searchable select as a combobox', () => {
     });
 
     it('keeps the name of a record found by searching once the popup closes', async () => {
-        fetchOptions.mockResolvedValueOnce([{ value: 'zed', label: 'Zed' }]);
+        fetchOptions.mockResolvedValueOnce({
+            options: [{ value: 'zed', label: 'Zed' }],
+            hasMore: false,
+        });
 
         const wrapper = render(select({ multiple: false }));
 
@@ -405,10 +458,13 @@ describe('a searchable select as a combobox', () => {
     });
 
     it('stays open while several values are picked', async () => {
-        fetchOptions.mockResolvedValueOnce([
-            { value: 'bob', label: 'Bob' },
-            { value: 'bea', label: 'Bea' },
-        ]);
+        fetchOptions.mockResolvedValueOnce({
+            options: [
+                { value: 'bob', label: 'Bob' },
+                { value: 'bea', label: 'Bea' },
+            ],
+            hasMore: false,
+        });
 
         const wrapper = render(select());
 
@@ -429,5 +485,174 @@ describe('a searchable select as a combobox', () => {
 
         expect(trigger(wrapper).text()).toContain('Bob');
         expect(trigger(wrapper).text()).toContain('Bea');
+    });
+});
+
+/*
+ * Scroll pagination: a page that comes back full offers a next one, reached
+ * by scrolling rather than by a button, and the next page's rows are added to
+ * what is already listed rather than replacing it.
+ */
+describe('a searchable select scrolled to the end of a page', () => {
+    it('asks for the next page and appends what it returns', async () => {
+        fetchOptions.mockResolvedValueOnce({
+            options: [
+                { value: 'bob', label: 'Bob' },
+                { value: 'bea', label: 'Bea' },
+            ],
+            hasMore: true,
+        });
+
+        const wrapper = render(select());
+
+        await type(wrapper, 'b');
+
+        expect(labels()).toEqual(['Bob', 'Bea']);
+
+        fetchOptions.mockResolvedValueOnce({
+            options: [{ value: 'ben', label: 'Ben' }],
+            hasMore: false,
+        });
+
+        scrollToEnd();
+        await flushPromises();
+
+        expect(labels()).toEqual(['Bob', 'Bea', 'Ben']);
+
+        const call = fetchOptions.mock.calls.at(-1) as unknown[];
+
+        expect(call[2]).toBe('b');
+        expect(call[4]).toBe(2);
+    });
+
+    it('stops asking once a page adds nothing new', async () => {
+        fetchOptions.mockResolvedValueOnce({
+            options: [
+                { value: 'bob', label: 'Bob' },
+                { value: 'bea', label: 'Bea' },
+            ],
+            hasMore: true,
+        });
+
+        const wrapper = render(select());
+
+        await type(wrapper, 'b');
+
+        // The server still claims a full page, but every row it names is
+        // already on screen — the same page asked for twice, which is what a
+        // pagination-unaware `optionsUsing()` callback answers with.
+        fetchOptions.mockResolvedValueOnce({
+            options: [
+                { value: 'bob', label: 'Bob' },
+                { value: 'bea', label: 'Bea' },
+            ],
+            hasMore: true,
+        });
+
+        scrollToEnd();
+        await flushPromises();
+
+        expect(labels()).toEqual(['Bob', 'Bea']);
+
+        const askedBefore = fetchOptions.mock.calls.length;
+
+        scrollToEnd();
+        await flushPromises();
+
+        expect(fetchOptions.mock.calls.length).toBe(askedBefore);
+    });
+
+    it('does not ask for a second page once the first says there is none', async () => {
+        fetchOptions.mockResolvedValueOnce({
+            options: [{ value: 'bob', label: 'Bob' }],
+            hasMore: false,
+        });
+
+        const wrapper = render(select());
+
+        await type(wrapper, 'b');
+
+        const askedBefore = fetchOptions.mock.calls.length;
+
+        scrollToEnd();
+        await flushPromises();
+
+        expect(fetchOptions.mock.calls.length).toBe(askedBefore);
+    });
+
+    it('pages the field’s own first page before anything has been typed', async () => {
+        const wrapper = render(select({ hasMoreOptions: true }));
+
+        await open(wrapper);
+
+        expect(labels()).toEqual(['Alice', 'Alina']);
+
+        fetchOptions.mockResolvedValueOnce({
+            options: [{ value: 'amir', label: 'Amir' }],
+            hasMore: false,
+        });
+
+        scrollToEnd();
+        await flushPromises();
+
+        expect(labels()).toEqual(['Alice', 'Alina', 'Amir']);
+
+        const call = fetchOptions.mock.calls.at(-1) as unknown[];
+
+        // Nothing has been typed, so the page asked for is of the empty term
+        // — the same list the form arrived with, continued.
+        expect(call[2]).toBe('');
+        expect(call[4]).toBe(2);
+    });
+
+    it('resets to the first page when a dependent select’s parent changes', async () => {
+        fetchOptions.mockResolvedValueOnce({
+            options: [
+                { value: 'bob', label: 'Bob' },
+                { value: 'bea', label: 'Bea' },
+            ],
+            hasMore: true,
+        });
+
+        const wrapper = render(select({ dependentOptions: true }));
+
+        await type(wrapper, 'b');
+
+        expect(labels()).toEqual(['Bob', 'Bea']);
+
+        // The parent rebuilds this field with a fresh first page, same as a
+        // `live()` sibling changing underneath it.
+        await wrapper.setProps({
+            form: {
+                schema: [
+                    select({
+                        dependentOptions: true,
+                        options: [{ value: 'carl', label: 'Carl' }],
+                        hasMoreOptions: true,
+                    }) as unknown as FormComponentDefinition,
+                ],
+                columns: 1,
+            },
+        });
+        await flushPromises();
+
+        // The rebuild closes the popup along with everything else the old
+        // render held open; reopening is what a reader does next, not a
+        // special case this test invents for itself.
+        await open(wrapper);
+
+        expect(labels()).toEqual(['Carl']);
+
+        fetchOptions.mockResolvedValueOnce({
+            options: [{ value: 'cara', label: 'Cara' }],
+            hasMore: false,
+        });
+
+        scrollToEnd();
+        await flushPromises();
+
+        // Scrolling after the rebuild continues the new parent's list, not
+        // the old one's.
+        expect(labels()).toEqual(['Carl', 'Cara']);
     });
 });

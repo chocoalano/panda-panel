@@ -178,6 +178,21 @@ it('refuses edit-form field options that name no record', function (): void {
     ]))->assertStatus(422);
 });
 
+it('answers a scroll page without the request\'s own page=create/page=edit colliding with it', function (): void {
+    // `page=create` names which panel page this is; `optionsPage` names
+    // which page of the field's own list — the two query parameters this
+    // request carries at once, deliberately spelled apart.
+    $response = $this->getJson(formHostUrl('options', [
+        'resource' => 'form-fixtures',
+        'page' => 'create',
+        'field' => 'kind',
+        'optionsPage' => '2',
+    ]));
+
+    $response->assertOk()
+        ->assertJsonStructure(['options', 'hasMore']);
+});
+
 it('asks the record\'s own policy for an upload on an edit form', function (): void {
     Storage::fake('public');
 

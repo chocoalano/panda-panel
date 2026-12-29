@@ -131,6 +131,20 @@ const canSearch = computed(
     () => props.field.searchable && optionsUrl() !== null,
 );
 
+/**
+ * Scroll pagination: which page `searched` (or, before any search, the
+ * field's own bounded first page) ends at, and whether the server says there
+ * is another one past it.
+ *
+ * Seeded from `field.hasMoreOptions` — the same flag computed for the page
+ * sent with the form — so the combobox knows before anyone has scrolled or
+ * typed whether reaching the bottom of what it already has should ask for
+ * more.
+ */
+const page = ref(1);
+const hasMore = ref(props.field.hasMoreOptions);
+const loadingMore = ref(false);
+
 const options = computed<SelectOption[]>(() => {
     const listed = searched.value ?? props.field.options;
 
@@ -186,6 +200,8 @@ watch(search, (term) => {
     if (term.trim() === '') {
         searched.value = null;
         state.value = 'idle';
+        page.value = 1;
+        hasMore.value = props.field.hasMoreOptions;
 
         return;
     }
@@ -229,9 +245,75 @@ async function run(term: string): Promise<void> {
         return;
     }
 
-    remember(found);
-    searched.value = found;
-    state.value = found.length > 0 ? 'results' : 'empty';
+    remember(found.options);
+    searched.value = found.options;
+    page.value = 1;
+    hasMore.value = found.hasMore;
+    state.value = found.options.length > 0 ? 'results' : 'empty';
+}
+
+/**
+ * Asks for the next page of whatever is currently listed — the term being
+ * searched, or none if the field's own bounded first page is what is showing
+ * — and appends what comes back rather than replacing the list with it.
+ *
+ * Guarded against firing while a search or an earlier "load more" is already
+ * out, and against a server that claims a page is full when it is not: a
+ * page that added nothing new past what the list already held ends the
+ * scroll here rather than asking forever for a page that never changes (see
+ * `Select::optionsUsing()`'s note on a callback that ignores pagination).
+ */
+async function loadMore(): Promise<void> {
+    if (
+        !canSearch.value ||
+        !hasMore.value ||
+        searching.value ||
+        loadingMore.value
+    ) {
+        return;
+    }
+
+    const url = optionsUrl();
+
+    if (url === null) {
+        return;
+    }
+
+    const term = search.value;
+    const nextPage = page.value + 1;
+
+    loadingMore.value = true;
+
+    const found = await fetchOptions(
+        url,
+        props.field.name,
+        term,
+        props.field.dependentOptions ? formValues() : undefined,
+        nextPage,
+    );
+
+    loadingMore.value = false;
+
+    // The term changed while this page was in flight; its answer is about a
+    // search nobody is looking at any more.
+    if (search.value !== term) {
+        return;
+    }
+
+    // A failed page leaves the list as it was. `hasMore` stays true, so the
+    // next scroll near the bottom tries again rather than giving up silently.
+    if (found === null) {
+        return;
+    }
+
+    const base = searched.value ?? props.field.options;
+    const already = new Set(base.map((option) => option.value));
+    const fresh = found.options.filter((option) => !already.has(option.value));
+
+    remember(found.options);
+    searched.value = [...base, ...fresh];
+    page.value = nextPage;
+    hasMore.value = fresh.length > 0 && found.hasMore;
 }
 
 /**
@@ -263,6 +345,8 @@ watch(
     () => {
         if (props.field.dependentOptions) {
             searched.value = null;
+            page.value = 1;
+            hasMore.value = props.field.hasMoreOptions;
         }
     },
 );
@@ -272,6 +356,25 @@ onBeforeUnmount(() => {
         clearTimeout(timer);
     }
 });
+
+/** How close to the bottom, in pixels, triggers the next page. */
+const SCROLL_THRESHOLD = 48;
+
+/**
+ * Starts the next page before the reader has scrolled all the way to the end
+ * of this one, so the list reads as continuous rather than as a page that
+ * runs out and then, a moment later, grows.
+ */
+function onViewportScroll(event: Event): void {
+    const viewport = event.target as HTMLElement;
+
+    if (
+        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <=
+        SCROLL_THRESHOLD
+    ) {
+        void loadMore();
+    }
+}
 
 function toggle(value: string, checked: boolean): void {
     const next = checked
@@ -449,7 +552,7 @@ function choose(value: unknown): void {
                     </button>
                 </div>
 
-                <ComboboxViewport>
+                <ComboboxViewport @scroll="onViewportScroll">
                     <p
                         v-if="state === 'empty'"
                         :class="[
@@ -483,6 +586,19 @@ function choose(value: unknown): void {
                             </ComboboxItemIndicator>
                         </ComboboxItem>
                     </ComboboxGroup>
+
+                    <!--
+                        Below the list rather than replacing it: a spinner that
+                        swapped out the results it was loading more of would
+                        read as the search starting over, not continuing.
+                    -->
+                    <div
+                        v-if="loadingMore"
+                        class="flex items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground"
+                    >
+                        <Spinner class="size-3.5" />
+                        {{ t('forms.select_loading_more') }}
+                    </div>
                 </ComboboxViewport>
             </ComboboxList>
         </Combobox>

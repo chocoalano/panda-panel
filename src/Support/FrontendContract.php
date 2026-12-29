@@ -71,8 +71,13 @@ final class FrontendContract
      *    send `submitLabel`; tenancy carries `label`.
      * 3. Page metadata carries `tour`; form fields, column headers, and action
      *    buttons carry the `data-tour` marker its steps point at.
+     * 4. A select carries `hasMoreOptions`; its options endpoint accepts a
+     *    `page` and answers with `hasMore` alongside `options` — scroll
+     *    pagination. An old frontend degrades, it does not break: it never
+     *    reads either key, so it never offers "load more" and asks only for
+     *    page 1 forever, exactly as it always did.
      */
-    public const VERSION = 3;
+    public const VERSION = 4;
 
     /**
      * Where the published constant lives, relative to the panel's own tree.

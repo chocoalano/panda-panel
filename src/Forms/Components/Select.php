@@ -71,6 +71,25 @@ final class Select extends Field
      */
     private ?array $resolvedOptions = null;
 
+    /**
+     * Whether the page captured in `$resolvedOptions` is not the last one.
+     *
+     * Serialized alongside the first page so the combobox knows, before
+     * anyone has scrolled or typed, whether there is a second page to ask
+     * `PanelFormOptionsController` for.
+     */
+    private bool $resolvedHasMore = false;
+
+    /**
+     * Set by the most recent `resolveOptions()` call. A relation or
+     * `optionsUsing()` page counts as full — and so, possibly, not last — when
+     * it comes back with exactly `$optionLimit` rows; a request for scroll
+     * page 3 that cannot fill the page is the signal that page 2 was the
+     * last one, which is the ordinary off-by-one of this kind of check and
+     * costs nothing worse than one empty-handed "load more".
+     */
+    private bool $lastResolveHadMore = false;
+
     public function type(): FieldType
     {
         return FieldType::Select;
@@ -155,7 +174,19 @@ final class Select extends Field
      * Returns either `[value => label]` or a list of `{value, label}`; both
      * are normalised the same way the static list is.
      *
-     * @param  Closure  $callback  receives `FormState`, `Get`, and/or the search term
+     * ## Scroll pagination
+     *
+     * A callback that also names `int $page` and/or `int $limit` is handed
+     * the scroll page being asked for (1 on first render) and this field's
+     * own `optionLimit()` — paginate the query with them
+     * (`->forPage($page, $limit)`) and the combobox offers "load more" for as
+     * long as a page comes back full. A callback that ignores both keeps
+     * answering with the same page; the combobox drops whatever it already
+     * has from what came back, finds nothing new, and stops offering more —
+     * one wasted round trip rather than the list silently filling with
+     * duplicates.
+     *
+     * @param  Closure  $callback  receives `FormState`, `Get`, the search term, the page, and/or the page size
      */
     public function optionsUsing(Closure $callback): self
     {
@@ -260,6 +291,7 @@ final class Select extends Field
         ];
 
         $this->resolvedOptions = $this->resolveOptions($modelClass, null, $state);
+        $this->resolvedHasMore = $this->lastResolveHadMore;
     }
 
     /**
@@ -277,6 +309,7 @@ final class Select extends Field
         }
 
         $this->resolvedOptions = $this->resolveOptions(null, null, $state);
+        $this->resolvedHasMore = $this->lastResolveHadMore;
     }
 
     /**
@@ -287,6 +320,12 @@ final class Select extends Field
      * the whole table. It is optional because most selects do not depend on
      * anything, and because every caller that predates it still works.
      *
+     * `$page` is one-indexed and defaults to the first page, so every caller
+     * that predates scroll pagination still asks for exactly what it always
+     * did. `lastResolveHadMore()` answers, right after this returns, whether
+     * the page handed back was a full one — the signal the combobox uses to
+     * decide whether scrolling to the end of it should ask for another.
+     *
      * @param  class-string<Model>|null  $modelClass  the resource model, needed to resolve a relation
      * @return list<array{value: string, label: string}>
      */
@@ -294,22 +333,34 @@ final class Select extends Field
         ?string $modelClass = null,
         ?string $search = null,
         ?FormState $state = null,
+        int $page = 1,
     ): array {
         $state ??= new FormState;
+        $page = max(1, $page);
+        $this->lastResolveHadMore = false;
 
         // A callback owns the whole list, relation or not: it was given the
         // state precisely so it could decide what the choices are.
         if ($this->optionsUsing !== null) {
-            return $this->mapOptions($this->normalizeOptions(CallbackParameters::call(
+            $resolved = $this->mapOptions($this->normalizeOptions(CallbackParameters::call(
                 $this->optionsUsing,
                 [$state, $search],
                 $state,
-                ['search' => $search, 'term' => $search, 'state' => $state],
+                ['search' => $search, 'term' => $search, 'state' => $state, 'page' => $page, 'limit' => $this->optionLimit],
             )));
+
+            $this->lastResolveHadMore = count($resolved) >= $this->optionLimit;
+
+            return $resolved;
         }
 
         if ($this->relation === null) {
-            return $this->mapOptions($this->searchStatic($this->options, $search));
+            $matched = $this->searchStatic($this->options, $search);
+            $paged = array_slice($matched, ($page - 1) * $this->optionLimit, $this->optionLimit, preserve_keys: true);
+
+            $this->lastResolveHadMore = count($matched) > $page * $this->optionLimit;
+
+            return $this->mapOptions($paged);
         }
 
         if ($modelClass === null) {
@@ -340,11 +391,23 @@ final class Select extends Field
         /** @var array<array-key, string> $options */
         $options = $query
             ->orderBy($title)
-            ->limit($this->optionLimit)
+            ->forPage($page, $this->optionLimit)
             ->pluck($title, $related->getKeyName())
             ->all();
 
+        $this->lastResolveHadMore = count($options) >= $this->optionLimit;
+
         return $this->mapOptions($options);
+    }
+
+    /**
+     * Whether the page the most recent `resolveOptions()` call returned was
+     * not the last one. Meaningless before `resolveOptions()` has been called
+     * at least once.
+     */
+    public function lastResolveHadMore(): bool
+    {
+        return $this->lastResolveHadMore;
     }
 
     /**
@@ -518,6 +581,10 @@ final class Select extends Field
             // sibling changes. A dependent list that kept answering from the
             // previous parent is worse than one that is briefly empty.
             'dependentOptions' => $this->hasDependentOptions(),
+            // Only a relation or `optionsUsing()` field is ever handed a
+            // bounded first page here (`$resolvedOptions`) rather than its
+            // whole list, so only one of them has a second page to speak of.
+            'hasMoreOptions' => $this->resolvedOptions !== null && $this->resolvedHasMore,
         ];
     }
 

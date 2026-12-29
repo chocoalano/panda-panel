@@ -7,6 +7,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A searchable `Select` scrolls for more rather than stopping at its first bounded page.**
+  `resolveOptions()` accepts a one-indexed `page`, applied as `forPage($page, optionLimit())` on a
+  relation, handed to an `optionsUsing()` callback that names `int $page` and/or `int $limit`, and
+  sliced from a static list's search-narrowed results. `Select::lastResolveHadMore()` says, right
+  after, whether the page just resolved was full — `PanelFormOptionsController` serializes it as
+  `hasMore` alongside `options`, and a select itself serializes the same flag for its first page as
+  `hasMoreOptions`. The combobox tracks a scroll position per field and asks for the next page on
+  reaching the end of what it already has, appending the result rather than replacing the list —
+  and, as a safety net for an `optionsUsing()` callback written before pagination existed and so
+  ignores both parameters, stops asking once a page adds nothing the list did not already hold,
+  rather than appending the same answer forever. See
+  [Scroll pagination](docs/forms/fields/select.md#scroll-pagination).
+
+  **Behaviour change:** the frontend contract is now version 4. Run
+  `php artisan panel:assets --update` and rebuild — an unpublished frontend degrades rather than
+  breaking: it never reads `hasMore`/`hasMoreOptions`, so it never offers "load more" and keeps
+  asking for page 1 forever, exactly as it always did.
+
 ### Fixed
 
 - **A static-options searchable `Select` ignored its own search term.** `resolveOptions()` had no

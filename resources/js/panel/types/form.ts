@@ -171,6 +171,14 @@ export interface SelectFieldDefinition extends BaseFieldDefinition {
      * that is briefly empty.
      */
     dependentOptions: boolean;
+    /**
+     * Whether the first page sent with this field is not the whole list — a
+     * relation or `optionsUsing()` field only, since a plain static list ships
+     * whole. The combobox uses this, before anyone has scrolled or typed, to
+     * decide whether reaching the end of the page it already has should ask
+     * for another one.
+     */
+    hasMoreOptions: boolean;
 }
 
 export interface DateFieldDefinition extends BaseFieldDefinition {

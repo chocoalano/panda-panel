@@ -38,7 +38,11 @@ That is the whole of it. The resource page builds the endpoint URL, sends it wit
 | `writesToPivot()` | `writesToPivot(string $modelClass): bool` | true for `BelongsToMany` and `MorphToMany` |
 | `foreignKeyFor()` | `foreignKeyFor(string $modelClass): ?string` | non-null for `BelongsTo` |
 | `relatedKeys()` | `relatedKeys(Model $record): list<string>` | the currently attached keys |
-| `resolveOptions()` | `resolveOptions(?string $modelClass = null, ?string $search = null): list<array{value: string, label: string}>` | |
+| `optionsUsing()` | `optionsUsing(Closure $callback): self` | none; replaces both the static list and the relation query |
+| `modifyOptionsQueryUsing()` | `modifyOptionsQueryUsing(Closure $callback): self` | none; narrows a `relationship()` query |
+| `hasDependentOptions()` | `hasDependentOptions(): bool` | whether either of the above is set |
+| `resolveOptions()` | `resolveOptions(?string $modelClass = null, ?string $search = null, ?FormState $state = null, int $page = 1): list<array{value: string, label: string}>` | |
+| `lastResolveHadMore()` | `lastResolveHadMore(): bool` | whether the page `resolveOptions()` last returned was full |
 | `hydrateRelationship()` | `hydrateRelationship(string $modelClass): void` | called by the schema |
 
 ### Static options
@@ -85,7 +89,7 @@ $field->resolveOptions(Post::class);              // first 20, ordered by name
 $field->resolveOptions(Post::class, 'ada');       // those matching, still bounded
 ```
 
-The query is `where({title}, 'like', '%term%')` with `\`, `%`, and `_` escaped, ordered by the title attribute, limited to `optionLimit()`, and plucked as `key => title` — the key becomes the option's `value` and the title its `label`. Calling it for a relation without a model class throws `InvalidArgumentException`; for a static option list the model class is not needed and the search term is ignored.
+The query is `where({title}, 'like', '%term%')` with `\`, `%`, and `_` escaped, ordered by the title attribute, limited to `optionLimit()` per page, and plucked as `key => title` — the key becomes the option's `value` and the title its `label`. Calling it for a relation without a model class throws `InvalidArgumentException`; a static option list needs no model class either, and filters its own array by the search term rather than running a query. A fourth argument, `$page`, requests a later page of either — see [Select field: Scroll pagination](fields/select.md#scroll-pagination).
 
 ### `existsIn()`
 
@@ -101,10 +105,10 @@ Validity becomes a row existing in that table rather than membership of the show
 
 ## The endpoint
 
-Route name `panel.{panel_id}.options`, one per panel, handled by `PandaPanel\Http\Controllers\PanelFormOptionsController`. It is a `GET` and answers JSON:
+Route name `panel.{panel_id}.options`, one per panel, handled by `PandaPanel\Http\Controllers\PanelFormOptionsController`. It is a `GET` (or, for a dependent select, a `POST` carrying only `{"state": {...}}`) and answers JSON:
 
 ```json
-{ "options": [ { "value": "1", "label": "Ada Lovelace" } ] }
+{ "options": [ { "value": "1", "label": "Ada Lovelace" } ], "hasMore": false }
 ```
 
 | Query parameter | Meaning |
@@ -112,13 +116,14 @@ Route name `panel.{panel_id}.options`, one per panel, handled by `PandaPanel\Htt
 | `resource` | The resource slug in this panel. 422 if missing, 404 if unknown |
 | `field` | The field name. 422 if missing, 404 if the schema has no such field |
 | `search` | Trimmed and cut to 255 characters. Absent means no filter |
-| `page` | `create` or `edit`. Anything else is 422 |
+| `optionsPage` | One-indexed, clamped up to `1`. Absent means the first page — see [Select field: Scroll pagination](fields/select.md#scroll-pagination) |
+| `page` | `create` or `edit`. Anything else is 422. Not to be confused with `optionsPage` above — this one names which panel page the request is against, and the two are deliberately different query parameters |
 | `relation` | Present for a relation form: the relation manager's key |
 | `operation` | The relation operation. 404 if unrecognised |
 | `record` | The edited resource record for `page=edit`, or the owner's key for a relation form |
 | `related` | The related record, for the operations that need one |
 
-The context — resource, page, relation, operation, owner — is built by the server in `PandaPanel\Support\FormEndpoints` and travels in the URL. The browser appends only `field` and `search`. That split is what stops a keystroke changing which form is being asked about.
+The context — resource, page, relation, operation, owner — is built by the server in `PandaPanel\Support\FormEndpoints` and travels in the URL. The browser appends only `field`, `search`, and `optionsPage`. That split is what stops a keystroke changing which form is being asked about.
 
 ```php
 use PandaPanel\Support\FormEndpoints;
@@ -167,8 +172,9 @@ The controller calls it with a hard limit of 50 that the request cannot raise. T
 - A failed request leaves the list as it was. An empty list would read as "nothing matches", which is a different and wrong answer.
 - Options already selected are kept in the list whatever the search returned, or choosing one and then typing would blank the control's own label.
 - Closing the popup drops the search. Labels the field has been shown are remembered, so the trigger still names a record that only a search found.
+- Scrolling to the end of what the list already has asks for the next page and appends it, rather than replacing the list — see [Select field: Scroll pagination](fields/select.md#scroll-pagination).
 
-The serialized field carries `options`, `searchable`, `multiple`, and `usesRelationship`.
+The serialized field carries `options`, `searchable`, `multiple`, `usesRelationship`, `dependentOptions`, and `hasMoreOptions`.
 
 ## Where the endpoint is available
 
@@ -176,8 +182,8 @@ The serialized field carries `options`, `searchable`, `multiple`, and `usesRelat
 
 ## Notes
 
-- **`searchable()` is for relation-backed selects.** A static option list ignores the search term and answers with the same list, so the box is a round trip that changes nothing. Leave it off and let the whole list render.
-- **`optionLimit()` bounds the first page only.** The endpoint applies the same limit to a search, so a term matching hundreds of rows still answers with at most `optionLimit()` of them.
+- **`searchable()` on a static list filters it in memory, not in a query.** Fine for a list short enough to send whole; a list large enough to need a database-level search is a `relationship()` or an `optionsUsing()` candidate instead.
+- **`optionLimit()` bounds every page, not only the first.** The endpoint applies the same limit each time `optionsPage` advances, so a term matching hundreds of rows is reached a page of `optionLimit()` at a time via [scroll pagination](fields/select.md#scroll-pagination) rather than all at once.
 - **A relation validates with `exists`, a static list with `in`.** Validating a relation against the rendered page would refuse a perfectly real key for having sorted too late.
 - **A relation with no resolvable table adds no rule at all.** A `Select` with `relationship()` but no model on the schema contributes nothing to validation rather than inventing a rule from the page it rendered.
 - **The label attribute is also the sort and the search column.** `relationship('author', 'name')` orders by `name` and searches `name`; there is no separate ordering hook.

@@ -54,12 +54,18 @@ export function useFormValues(): () => FormValues {
     return inject(FORM_VALUES, () => ({}));
 }
 
+/** One page of options, and whether another page exists past it. */
+export interface OptionsPage {
+    options: SelectOption[];
+    hasMore: boolean;
+}
+
 /**
  * Narrowed rather than asserted: this crosses from the server as untyped JSON
  * like every other payload, and a shape that does not match must leave the
  * list as it was instead of throwing inside the renderer.
  */
-function toOptions(value: unknown): SelectOption[] | null {
+function toOptionsPage(value: unknown): OptionsPage | null {
     if (typeof value !== 'object' || value === null) {
         return null;
     }
@@ -83,11 +89,14 @@ function toOptions(value: unknown): SelectOption[] | null {
         }
     }
 
-    return narrowed;
+    return {
+        options: narrowed,
+        hasMore: (value as { hasMore?: unknown }).hasMore === true,
+    };
 }
 
 /**
- * Fetches the options for one field.
+ * Fetches one page of options for one field.
  *
  * Returns null on any failure, so a search that could not be answered leaves
  * the field showing what it already had rather than emptying it — an empty
@@ -103,11 +112,25 @@ export async function fetchOptions(
      * majority of searches carry no state and should not pay for one.
      */
     values?: FormValues,
-): Promise<SelectOption[] | null> {
+    /**
+     * One-indexed, and the first page for every call that does not name one —
+     * the overwhelming majority, which ask once per search and never scroll
+     * past what came back.
+     */
+    page = 1,
+): Promise<OptionsPage | null> {
     const target = new URL(url, window.location.origin);
 
     target.searchParams.set('field', field);
     target.searchParams.set('search', search);
+
+    // Named `optionsPage`, not `page`: `url` already carries this request's
+    // own `page=create`/`page=edit` — which panel page this is against — and
+    // `URLSearchParams.set('page', ...)` would silently replace it instead of
+    // adding a second, unrelated parameter of the same name.
+    if (page !== 1) {
+        target.searchParams.set('optionsPage', String(page));
+    }
 
     // POSTed rather than appended to the query string: there is no bound on
     // how much a form holds and a URL has one. The context stays in the query
@@ -118,7 +141,7 @@ export async function fetchOptions(
             state: values,
         });
 
-        return payload === null ? null : toOptions(payload);
+        return payload === null ? null : toOptionsPage(payload);
     }
 
     try {
@@ -127,7 +150,7 @@ export async function fetchOptions(
             credentials: 'same-origin',
         });
 
-        return response.ok ? toOptions(await response.json()) : null;
+        return response.ok ? toOptionsPage(await response.json()) : null;
     } catch {
         return null;
     }

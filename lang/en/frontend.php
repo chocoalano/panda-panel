@@ -192,6 +192,7 @@ return [
         'select_no_matches' => 'Nothing matches that search.',
         'select_failed' => 'The list could not be loaded.',
         'select_stale' => 'Showing earlier results — the update failed.',
+        'select_loading_more' => 'Loading more…',
         'retry' => 'Try again',
         'checkbox_select_all' => 'Select all',
         'checkbox_deselect_all' => 'Deselect all',

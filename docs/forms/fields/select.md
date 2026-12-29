@@ -42,7 +42,7 @@ This is the one thing to understand before anything else on the page.
 | Where the list comes from | the array you wrote | a query against the related table |
 | Rule for the value | `Rule::in(...)` over the keys | `Rule::exists($table, $key)` |
 | Bounded by | nothing; the whole array is sent | `optionLimit()`, default 50 |
-| Searchable | the box appears, but the server returns the same list | yes, filtered server-side |
+| Searchable | yes, filtered against the labels in the array | yes, filtered server-side |
 
 A static list is a whitelist and is small enough to send whole. A relation is not: the rendered list is one bounded page of a table that may have thousands of rows, so validity is the database's answer and the options are only what the browser was able to show. Validating a relation against the shown page would refuse a perfectly real key for having sorted too late.
 
@@ -150,9 +150,49 @@ Select::make('author')
     ->optionLimit(20);
 ```
 
-It has no effect on a static list, which is sent whole.
+It also caps a single page of a static or `optionsUsing()` list fetched over the search endpoint — see [Scroll pagination](#scroll-pagination) — though a static list is still sent whole on first render.
 
-### `resolveOptions(?string $modelClass = null, ?string $search = null): array`
+### `optionsUsing(Closure $callback): self`
+
+Builds the whole option list from a callback, replacing both the static list and the relation query. The one case `relationship()` cannot cover: a select whose choices depend on a sibling field.
+
+```php
+use PandaPanel\Forms\Components\Select;
+use PandaPanel\Forms\Support\FormState;
+
+Select::make('employee_id')
+    ->searchable()
+    ->optionsUsing(fn (FormState $state, ?string $search) => Employee::query()
+        ->where('department_id', $state->get('department_id'))
+        ->when($search, fn ($query) => $query->where('name', 'like', "%{$search}%"))
+        ->pluck('name', 'id'));
+```
+
+The callback is called with `FormState`/`Get` and/or the search term, matched by type then by parameter name — see [Live fields](../live-fields.md) for how that injection works. It may also name `int $page` and `int $limit` to support [scroll pagination](#scroll-pagination). Returns either `[value => label]` or a list of `{value, label}`; both are normalised the same way a static list is.
+
+A select built this way validates with no rule at all unless you add `existsIn()` or `rules()` — the whitelist a static list gets from its own keys does not exist here, because there are no keys until the callback runs. See [Options endpoints](../options-endpoints.md) for the `OfferedChoice`-shaped pattern several applications use to close that gap.
+
+### `modifyOptionsQueryUsing(Closure $callback): self`
+
+The smaller half of `optionsUsing()`, for a `relationship()` select whose relation is right and only the scope is wrong:
+
+```php
+Select::make('shift_id')
+    ->relationship('shift', 'name')
+    ->searchable()
+    ->modifyOptionsQueryUsing(
+        fn (Builder $query, FormState $state) => $query
+            ->where('department_id', $state->get('department_id')),
+    );
+```
+
+Ordering, the search term, and `optionLimit()` are applied after the callback runs, so it cannot accidentally unbound the list.
+
+### `hasDependentOptions(): bool`
+
+Whether `optionsUsing()` or `modifyOptionsQueryUsing()` is set. The client reads this (serialized as `dependentOptions`) to know when to throw away a cached search once a sibling field changes — a dependent list that kept answering for the previous parent is worse than one that is briefly empty.
+
+### `resolveOptions(?string $modelClass = null, ?string $search = null, ?FormState $state = null, int $page = 1): array`
 
 The value/label pairs the browser receives, as `list<array{value: string, label: string}>`. Called by the schema and by the options endpoint; useful directly in a test.
 
@@ -165,7 +205,11 @@ $options = Select::make('author')
     ->resolveOptions(Post::class, 'ada');
 ```
 
-With a static list it ignores both arguments and returns the mapped options. With a relation and no `$modelClass` it throws `InvalidArgumentException` naming the field.
+`$state` is what the form currently holds, read by an `optionsUsing()` or `modifyOptionsQueryUsing()` callback; omit it for a select that depends on nothing. `$page` is one-indexed and defaults to the first page — see [Scroll pagination](#scroll-pagination). With a relation and no `$modelClass` it throws `InvalidArgumentException` naming the field.
+
+### `lastResolveHadMore(): bool`
+
+Whether the page the most recent `resolveOptions()` call returned was a full one — the signal `PanelFormOptionsController` serializes as `hasMore`, and a select's own schema serialization reads to fill `hasMoreOptions` for the page sent with the form. Meaningless before `resolveOptions()` has run at least once.
 
 ### `relatedKeys(Model $record): array`
 
@@ -189,26 +233,51 @@ Read-only accessors, used by the schema and by the options endpoint.
 
 ## The options endpoint
 
-A searchable select needs somewhere to ask. The URL is built on the server by `PandaPanel\Support\FormEndpoints` and sent with the form as `optionsUrl`; the client appends only `field` and `search`, so a keystroke can never change which form is being asked about.
+A searchable select needs somewhere to ask. The URL is built on the server by `PandaPanel\Support\FormEndpoints` and sent with the form as `optionsUrl`; the client appends only `field`, `search`, and — past the first page — `optionsPage`, so a keystroke can never change which form is being asked about.
 
 ```
 GET {panel}/options?resource={slug}&page=create&field=author&search=ada
 GET {panel}/options?resource={slug}&page=edit&record=42&field=author&search=ada
 ```
 
+(`page=create`/`page=edit` here names which page of the *panel* a request is for — the create page or the edit page, read by `FormContext` — and is a different parameter from `Select`'s own scroll page, `optionsPage`, which these examples omit because it defaults to `1`. The two had to be named apart: `URLSearchParams.set('page', ...)` on a URL that already carries `page=create` would silently replace it rather than add a second value.)
+
 The route is named `panel.{panelId}.options` and handled by `PandaPanel\Http\Controllers\PanelFormOptionsController`. It:
 
 - resolves the resource by slug and aborts 404 if the panel does not have it,
 - checks `canCreate()` for a create form, `canEdit($record)` for an edit form, or `canViewAny($owner)` plus the operation's own ability on a relation form,
 - looks the field up in the schema and aborts 404 when it is not declared, 400 when it is not a `Select`,
-- truncates the search term to 255 characters.
+- truncates the search term to 255 characters,
+- reads a one-indexed `optionsPage` from the request, clamped up to `1`,
+- responds `{"options": [...], "hasMore": boolean}`.
 
 A field the schema does not declare does not exist, however the request spells it — the same rule that governs sorting and filtering. See [options endpoints](../options-endpoints.md).
+
+## Scroll pagination
+
+A searchable select's combobox asks for a numbered page rather than the whole list at once. `hasMore` — in the endpoint's response, and as `hasMoreOptions` on the field sent with the form, for the page embedded in the first render — says whether the page just answered was full. The combobox tracks how far it has scrolled per field, and reaching the end of what it already has asks for the next page, appending the result rather than replacing the list.
+
+Applies to a relation-backed select (`forPage($page, optionLimit())` against the related table) and an `optionsUsing()` select whose callback names `int $page` and/or `int $limit`:
+
+```php
+Select::make('employee_id')
+    ->searchable()
+    ->optionsUsing(fn (FormState $state, ?string $search, int $page, int $limit) => Employee::query()
+        ->where('department_id', $state->get('department_id'))
+        ->when($search, fn ($query) => $query->where('name', 'like', "%{$search}%"))
+        ->orderBy('name')
+        ->forPage($page, $limit)
+        ->pluck('name', 'id'));
+```
+
+A static list paginates its search-narrowed results the same way, in memory, with no callback to write.
+
+An `optionsUsing()` callback that ignores `$page`/`$limit` is not broken by this — it predates pagination and keeps answering the same list for every page. The combobox notices: it drops whatever a "load more" page returns that is already on screen, and if nothing new is left after that, stops offering more. One wasted round trip rather than the list silently filling with duplicates.
 
 ## Gotchas
 
 - **`searchable()` needs a form that provided an endpoint.** Resource create and edit pages, action dialogs, and relation form dialogs do. A widget filter does not, so the field falls back to a plain dropdown (or checkbox list) there — it shows the options it was given and nothing more.
-- **`searchable()` on a static list does not filter.** The combobox appears when an endpoint exists, but `resolveOptions()` ignores the search term for a static list and returns the same array. Use a relation, or leave the list short enough not to need searching.
+- **An `optionsUsing()` select that never names `$page`/`$limit` still works, but never truly scrolls.** Every "load more" asks the same question and gets the same answer, so the combobox gives up after one empty page rather than reaching further into the list. Name both parameters and paginate the query with them to get the rest.
 - **A relationship select needs `FormSchema::model()`.** Resources set it. A schema built by hand without `->model(Post::class)` renders the relation field with no options and no `exists` rule, silently — there is nothing at that layer that could say what the relation points at.
 - **Values arrive as strings.** `castForForm()` keeps a single value only when it is a string or an int, and maps a multiple value to `list<string>`. Compare with `==` or cast when a `visibleWhen()` condition depends on a select — conditions compare as strings for exactly this reason.
 - **A multiple select's own rules are only `array`.** The `in` / `exists` check lives under `name.*`. Adding `Rule::in(...)` to `rules()` on a multiple select would apply it to the array, not to its elements.

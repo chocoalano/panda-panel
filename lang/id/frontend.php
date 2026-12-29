@@ -191,6 +191,7 @@ return [
         'select_no_matches' => 'Tidak ada yang cocok dengan pencarian itu.',
         'select_failed' => 'Daftar tidak dapat dimuat.',
         'select_stale' => 'Menampilkan hasil sebelumnya — pembaruan gagal.',
+        'select_loading_more' => 'Memuat lainnya…',
         'retry' => 'Coba lagi',
         'checkbox_select_all' => 'Pilih semua',
         'checkbox_deselect_all' => 'Batalkan semua pilihan',
