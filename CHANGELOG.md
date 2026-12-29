@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A static-options searchable `Select` ignored its own search term.** `resolveOptions()` had no
+  branch for "no relation, no `optionsUsing()`, but `searchable()`" and fell through to the
+  relation-less default, which returns the whole `options()` list unconditionally. The combobox
+  showed a search box and a spinner, then handed back the exact same unfiltered list whatever was
+  typed — a search that visibly ran and silently did nothing. The static branch now narrows the
+  list to the labels containing the term, case-insensitively, the same way the relation branch
+  already compares (`like '%term%'`). `Select::optionsUsing()` and a `relationship()` select are
+  unaffected; both already applied the term to a query.
+
 ## [0.5.10] - 2026-11-26
 
 This release was tagged as a patch and carries changes that can need an edit, so

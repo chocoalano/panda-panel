@@ -309,7 +309,7 @@ final class Select extends Field
         }
 
         if ($this->relation === null) {
-            return $this->mapOptions($this->options);
+            return $this->mapOptions($this->searchStatic($this->options, $search));
         }
 
         if ($modelClass === null) {
@@ -561,6 +561,37 @@ final class Select extends Field
         $relation = $this->eloquentRelation($modelClass);
 
         return $relation instanceof BelongsTo ? $relation->getForeignKeyName() : null;
+    }
+
+    /**
+     * A static list, narrowed to the labels containing the term.
+     *
+     * A static list is capped at nothing: `->options()` hands this field its
+     * whole list up front, so there was nothing here to bound and nothing here
+     * to search. Searchable only meant "offer the combobox" — the request this
+     * field's own search endpoint answered came back with every option it
+     * started with, whatever was typed, which is a search box that does not
+     * search. A relation-backed or `optionsUsing()` select never had this gap,
+     * because both apply the term to a query; this is the plain static list
+     * applying it to the labels it was already given.
+     *
+     * Case-insensitive, matching how the relation branch above compares
+     * (`like '%term%'`), and keyed the same way the labels arrived so the
+     * value the control holds is unchanged.
+     *
+     * @param  array<array-key, string>  $options
+     * @return array<array-key, string>
+     */
+    private function searchStatic(array $options, ?string $search): array
+    {
+        if ($search === null || $search === '') {
+            return $options;
+        }
+
+        return array_filter(
+            $options,
+            static fn (string $label): bool => mb_stripos($label, $search) !== false,
+        );
     }
 
     /**
